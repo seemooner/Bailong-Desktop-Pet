@@ -1,0 +1,3 @@
+-r requirements-window.txt
+-r requirements-media.txt
+PyInstaller==6.22.3

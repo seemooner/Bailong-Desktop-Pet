@@ -1,0 +1,357 @@
+"""Explicit, session-only Chat Completions client. No AG credentials or tools."""
+import html
+import json
+from urllib.parse import urlsplit
+
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtWidgets import (
+    QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QTextEdit, QVBoxLayout,
+)
+
+from star_card_style import PALETTES, TOKENS, card_style
+
+PROMPT = "你是 Gemini，一位陪伴用户的猫娘桌面伙伴。用用户的语言自然简短地闲聊。不要声称能看到桌面、执行任务或读取额度。"
+LIMIT = 1_048_576
+
+
+def endpoint(text):
+    value = text.strip().rstrip("/")
+    if any(c.isspace() or c in "\\?#@" for c in value):
+        raise ValueError
+    parts = urlsplit(value)
+    if not parts.hostname or parts.port == 0:
+        raise ValueError
+    local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if parts.scheme != "https" and not (parts.scheme == "http" and local):
+        raise ValueError
+    if parts.path.endswith(("/responses", "/messages", "/models")):
+        raise ValueError
+    return value if value.endswith("/chat/completions") else value + "/chat/completions"
+
+
+def answer(raw):
+    text = json.loads(raw)["choices"][0]["message"]["content"]
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError
+    return text.strip()[:8000]
+
+
+class ChatDialog(QDialog):
+    def __init__(self, pet):
+        super().__init__(pet)
+        self.pet = pet
+        self._theme = pet.preferences.options.theme if pet.preferences else "dark"
+        self.setWindowTitle("猫娘闲聊 · Gemini")
+        self.resize(480, 580)
+        self.network = QNetworkAccessManager(self)
+        self.reply = None
+        self.history = []
+        self.timeout = QTimer(self)
+        self.timeout.setSingleShot(True)
+        self.timeout.timeout.connect(lambda: self.stop("等待超时，可重新发送"))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
+
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
+        title = QLabel("Gemini")
+        title.setObjectName("dialogTitle")
+        subtitle = QLabel("临时对话 · 关闭后清空")
+        subtitle.setObjectName("dialogSubtitle")
+        title_box.addWidget(title)
+        title_box.addWidget(subtitle)
+        header.addLayout(title_box)
+        header.addStretch(1)
+        self.conn_toggle = QPushButton()
+        self.conn_toggle.setObjectName("collapseToggle")
+        self.conn_toggle.setAutoDefault(False)
+        self.conn_toggle.clicked.connect(
+            lambda: self.set_connection_expanded(not self.conn_panel.isVisible())
+        )
+        header.addWidget(self.conn_toggle)
+        layout.addLayout(header)
+
+        self.conn_panel = QFrame()
+        self.conn_panel.setObjectName("infoCard")
+        conn_layout = QVBoxLayout(self.conn_panel)
+        conn_layout.setContentsMargins(14, 12, 14, 12)
+        conn_layout.setSpacing(8)
+        form = QFormLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(8)
+        self.url, self.model, self.key = QLineEdit(), QLineEdit(), QLineEdit()
+        self.url.setPlaceholderText("https://服务地址/v1")
+        self.model.setPlaceholderText("服务商提供的模型名称")
+        self.key.setEchoMode(QLineEdit.Password)
+        self.key.setPlaceholderText("仅本次窗口有效，本地服务可留空")
+        for label_text, field in (("服务地址", self.url), ("模型", self.model), ("临时密钥", self.key)):
+            lbl = QLabel(label_text)
+            lbl.setObjectName("formLabel")
+            field.setAccessibleName(label_text)
+            form.addRow(lbl, field)
+        conn_layout.addLayout(form)
+        conn_hint = QLabel("更换服务地址会清空密钥和对话，切换模型会清空对话")
+        conn_hint.setObjectName("hintLabel")
+        conn_hint.setWordWrap(True)
+        conn_layout.addWidget(conn_hint)
+        layout.addWidget(self.conn_panel)
+
+        self.url.textChanged.connect(self.change_service)
+        self.model.textChanged.connect(self._on_model_changed)
+
+        note = QLabel("发送时会附带最近 6 轮对话，服务商可能计费")
+        note.setWordWrap(True)
+        note.setObjectName("hintLabel")
+        layout.addWidget(note)
+
+        self.transcript = QTextEdit()
+        self.transcript.setObjectName("chatTranscript")
+        self.transcript.setReadOnly(True)
+        self.transcript.setMinimumHeight(120)
+        self.transcript.document().setDocumentMargin(6)
+        self.transcript.setPlaceholderText("今天想聊点什么？")
+        self.transcript.setAccessibleName("对话记录")
+        layout.addWidget(self.transcript, 1)
+
+        status_row = QHBoxLayout()
+        status_row.setSpacing(8)
+        self.status = QLabel("填写服务地址和模型后即可聊天")
+        self.status.setObjectName("quotaStatus")
+        self.status.setWordWrap(True)
+        self.retry = QPushButton("重试")
+        self.retry.setObjectName("retryButton")
+        self.retry.setAutoDefault(False)
+        self.retry.clicked.connect(self.send)
+        self.retry.hide()
+        status_row.addWidget(self.status, 1)
+        status_row.addWidget(self.retry)
+        layout.addLayout(status_row)
+
+        input_row = QHBoxLayout()
+        input_row.setSpacing(8)
+        self.input = QLineEdit()
+        self.input.setMaxLength(2000)
+        self.input.setPlaceholderText("说一句话，按 Enter 发送")
+        self.input.setAccessibleName("聊天输入框")
+        self.input.returnPressed.connect(self.send)
+        self.submit = QPushButton("发送")
+        self.submit.setObjectName("primaryButton")
+        self.cancel = QPushButton("停止")
+        self.cancel.setObjectName("stopButton")
+        for button, slot in ((self.submit, self.send), (self.cancel, lambda: self.stop("已停止。"))):
+            button.setAutoDefault(False)
+            button.clicked.connect(slot)
+        input_row.addWidget(self.input, 1)
+        input_row.addWidget(self.submit)
+        input_row.addWidget(self.cancel)
+        layout.addLayout(input_row)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
+        self.clear = QPushButton("清空对话")
+        self.clear.setObjectName("textLink")
+        self.clear.setAutoDefault(False)
+        self.clear.clicked.connect(self.clear_chat)
+        privacy = QLabel("密钥仅在本次窗口有效")
+        privacy.setObjectName("hintLabel")
+        footer.addWidget(self.clear)
+        footer.addStretch(1)
+        footer.addWidget(privacy)
+        layout.addLayout(footer)
+
+        self.set_connection_expanded(True)
+        self.busy(False)
+        self.setStyleSheet(card_style(self._theme))
+
+    def is_configured(self):
+        return bool(self.url.text().strip() and self.model.text().strip())
+
+    def _sync_submit_style(self):
+        target = "primaryButton" if self.is_configured() else "quietPrimary"
+        if self.submit.objectName() != target:
+            self.submit.setObjectName(target)
+            style = self.submit.style()
+            style.unpolish(self.submit)
+            style.polish(self.submit)
+            self.submit.update()
+
+    def _set_status(self, text, *, warn=False):
+        self.status.setText(text)
+        tok = TOKENS[self._theme]
+        color = tok["warn_fg"] if warn else PALETTES[self._theme][4]
+        self.status.setStyleSheet(f"color: {color};")
+
+    def _update_conn_toggle_text(self, expanded):
+        state = "已配置" if self.is_configured() else "未配置"
+        action = "收起" if expanded else "展开"
+        self.conn_toggle.setText(f"{action}连接设置 · {state}")
+        self._sync_submit_style()
+
+    def set_connection_expanded(self, expanded):
+        expanded = bool(expanded)
+        self.conn_panel.setVisible(expanded)
+        self._update_conn_toggle_text(expanded)
+
+    def _on_model_changed(self):
+        self.clear_chat()
+        self._update_conn_toggle_text(self.conn_panel.isVisible())
+
+    def render_transcript(self):
+        if not self.history:
+            self.transcript.clear()
+            return
+        _, _, _, ink, muted, violet, *_ = PALETTES[self._theme]
+        blocks = []
+        for msg in self.history:
+            safe = html.escape(msg["content"]).replace("\n", "<br>")
+            mine = msg["role"] == "user"
+            align, speaker, accent = ("right", "我", muted) if mine else ("left", "Gemini", violet)
+            blocks.append(
+                f'<p align="{align}" style="margin:0 0 4px; color:{accent}; font-size:12px; '
+                f'font-weight:600;">{speaker}</p>'
+                f'<p align="{align}" style="margin:0 0 16px; color:{ink}; font-size:14px;">{safe}</p>'
+            )
+        self.transcript.setHtml("".join(blocks))
+        bar = self.transcript.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def open_current(self):
+        self._theme = self.pet.preferences.options.theme
+        self.setStyleSheet(card_style(self._theme))
+        self.render_transcript()
+        configured = self.is_configured()
+        self.set_connection_expanded(not configured)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        (self.input if configured else self.url).setFocus()
+
+    def busy(self, active):
+        for widget in (self.url, self.model, self.key, self.input, self.clear):
+            widget.setEnabled(not active)
+        self.submit.setEnabled(not active)
+        self.submit.setVisible(not active)
+        self.cancel.setEnabled(active)
+        self.cancel.setVisible(active)
+        if active:
+            self.retry.hide()
+
+    def change_service(self):
+        self.key.clear()
+        self.clear_chat()
+        self._update_conn_toggle_text(self.conn_panel.isVisible())
+
+    def clear_chat(self):
+        self.stop("")
+        self.history.clear()
+        self.transcript.clear()
+        self.input.clear()
+        self.retry.hide()
+        self._set_status("对话已清空")
+
+    def send(self):
+        if self.reply is not None:
+            return
+        text, model = self.input.text().strip(), self.model.text().strip()
+        try:
+            url = QUrl(endpoint(self.url.text()), QUrl.StrictMode)
+            if not url.isValid() or not url.host():
+                raise ValueError
+        except ValueError:
+            self.set_connection_expanded(True)
+            self.status.setText("请填写 HTTPS 服务地址。仅本机可用 HTTP，不支持查询参数。")
+            return
+        if not text or not model:
+            if not model:
+                self.set_connection_expanded(True)
+            self.status.setText("请填写模型和消息。")
+            return
+        key = self.key.text().strip()
+        if key and (not key.isascii() or not key.isprintable()):
+            self.set_connection_expanded(True)
+            self.status.setText("请检查密钥格式。")
+            return
+        request = QNetworkRequest(url)
+        request.setHeader(QNetworkRequest.ContentTypeHeader, "application/json")
+        request.setAttribute(QNetworkRequest.RedirectPolicyAttribute, QNetworkRequest.ManualRedirectPolicy)
+        if key:
+            request.setRawHeader(b"Authorization", b"Bearer " + key.encode("ascii"))
+        messages = [
+            {"role": "system", "content": PROMPT},
+            *self.history[-12:],
+            {"role": "user", "content": text},
+        ]
+        payload = json.dumps(dict(model=model, messages=messages, stream=False)).encode()
+        self.retry.hide()
+        self.busy(True)
+        self.status.setText("正在等待回复…")
+        reply = self.reply = self.network.post(request, payload)
+        reply.setReadBufferSize(LIMIT + 1)
+        reply.readyRead.connect(lambda: self.check_size(reply))
+        reply.finished.connect(lambda: self.finish(reply, text))
+        self.timeout.start(45000)
+
+    def check_size(self, reply):
+        if self.reply is reply and reply.bytesAvailable() > LIMIT:
+            self.stop("回复过长，已停止接收。")
+
+    def stop(self, reason):
+        reply, self.reply = self.reply, None
+        self.timeout.stop()
+        if reply is not None:
+            reply.abort()
+            reply.deleteLater()
+            self.busy(False)
+            show_retry = bool(reason and self.input.text().strip())
+            self.retry.setVisible(show_retry)
+            self._set_status(reason, warn=show_retry)
+
+    def finish(self, reply, text):
+        if self.reply is not reply:
+            return
+        self.reply = None
+        self.timeout.stop()
+        self.busy(False)
+        self.input.setFocus()
+        code = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute)
+        reply.deleteLater()
+        if code != 200 or reply.error() != QNetworkReply.NoError or reply.bytesAvailable() > LIMIT:
+            msg = (
+                f"请求失败（HTTP {code}），请检查服务配置" if code
+                else "连接失败，请检查网络和服务地址"
+            )
+            show_retry = bool(self.input.text().strip())
+            self.retry.setVisible(show_retry)
+            self._set_status(msg, warn=show_retry)
+            return
+        try:
+            response = answer(bytes(reply.readAll()))
+        except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+            show_retry = bool(self.input.text().strip())
+            self.retry.setVisible(show_retry)
+            self._set_status("没有收到有效文字回复，请检查服务协议", warn=show_retry)
+            return
+        self.history.extend([dict(role="user", content=text), dict(role="assistant", content=response)])
+        self.history = self.history[-12:]
+        self.render_transcript()
+        self.input.clear()
+        self.retry.hide()
+        self.set_connection_expanded(False)
+        self._set_status("已回复")
+        from pet_behavior import chat_reaction
+        cue, track = chat_reaction(text, getattr(getattr(self.pet, "pack", None), "tracks", ()))
+        if hasattr(self.pet, "record_companion"):
+            self.pet.record_companion("chat", cue=cue, track=track)
+        if self.pet.isVisible() and not self.pet.dock and self.pet.gesture is None:
+            self.pet.start_chat_reaction(track)
+
+    def hideEvent(self, event):
+        self.key.clear()
+        self.clear_chat()
+        super().hideEvent(event)
