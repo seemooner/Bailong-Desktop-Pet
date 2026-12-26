@@ -8,13 +8,17 @@
   &nbsp; · &nbsp; <a href="#下载安装">安装指南</a>
 </p>
 
+## 五种 Gemini 形象
+
+五款原画均出自 **ZipZipPipe（胖次狐）**。下图和动作 GIF 由白龙桌宠渲染，每张图下方依次列出模型和衣橱名称。[原作出处与素材授权](packaging/CHARACTER.md)
+
 <table>
 <tr>
-<td align="center"><img src="docs/media/rainbow.png" width="168" alt="彩虹长发与白色蓬裙"><br><strong>虹彩气球</strong></td>
-<td align="center"><img src="docs/media/carbon.png" width="168" alt="深紫双髻与黑钻礼裙"><br><strong>黑钻 Carbon</strong></td>
-<td align="center"><img src="docs/media/volt.png" width="168" alt="紫色护目镜与短外套"><br><strong>紫电工坊</strong></td>
-<td align="center"><img src="docs/media/original.png" width="168" alt="星饰与紫色披肩"><br><strong>星穹礼服</strong></td>
-<td align="center"><img src="docs/media/soda.png" width="168" alt="蓝色发带与汽水色短裙"><br><strong>晴空汽水</strong></td>
+<td align="center"><img src="docs/media/rainbow.png" width="168" alt="Hydrogen（氢） · 彩虹长发与白色蓬裙"><br><strong>Hydrogen（氢）</strong><br>虹彩气球</td>
+<td align="center"><img src="docs/media/carbon.png" width="168" alt="Carbon（碳） · 深紫双髻与黑钻礼裙"><br><strong>Carbon（碳）</strong><br>黑钻</td>
+<td align="center"><img src="docs/media/volt.png" width="168" alt="Argon（氩） · 紫色护目镜与短外套"><br><strong>Argon（氩）</strong><br>紫电工坊</td>
+<td align="center"><img src="docs/media/original.png" width="168" alt="Gemini 本体 · 星饰与紫色披肩"><br><strong>Gemini 本体</strong><br>星穹礼服</td>
+<td align="center"><img src="docs/media/soda.png" width="168" alt="Neon（氖） · 蓝色发带与汽水色短裙"><br><strong>Neon（氖）</strong><br>晴空汽水</td>
 </tr>
 </table>
 
@@ -108,6 +112,6 @@ py -3.12 -m venv .venv
 
 ## 许可与署名
 
-项目原创代码使用 [MIT 许可证](LICENSE)。角色原型为 ZipZipPipe（胖次狐）的「Gemini 娘」。**角色与动画素材不适用 MIT，仅限非商业使用**，详见[素材声明](packaging/CHARACTER.md)。第三方组件保留各自许可，参见 [Qt 声明](packaging/qt-6.9.2/NOTICE.md) 和安装目录的 notices 文件夹。
+项目原创代码使用 [MIT 许可证](LICENSE)。五款 Gemini 角色原画均由 ZipZipPipe（胖次狐）创作。**角色与动画素材不适用 MIT，仅限非商业使用**，详见[素材声明](packaging/CHARACTER.md)。第三方组件保留各自许可，参见 [Qt 声明](packaging/qt-6.9.2/NOTICE.md) 和安装目录的 notices 文件夹。
 
-本页服装展示图和动作 GIF 仅作演示，与角色素材适用相同的使用限制。
+[Gemini 本体原作《AI娘化》第 5 张](https://www.pixiv.net/artworks/148186519) · [作者关于二次创作的说明](https://www.bilibili.com/video/BV1bARXBYEZz/)。本页展示图和动作 GIF 与角色素材适用相同的使用限制。
